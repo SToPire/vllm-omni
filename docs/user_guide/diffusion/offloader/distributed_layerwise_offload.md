@@ -142,7 +142,7 @@ projection cache with rank-local DLO on CUDA at TP1 or TP2, USP1 and DP1. Enable
 combination explicitly:
 
 ```bash
---cache-config '{"minimax_h3_adaln_cache":true,"minimax_h3_adaln_offload":true}'
+--cache-config '{"minimax_h3_adaln_cache_mb":256,"minimax_h3_adaln_offload":true}'
 ```
 
 Keep the DiT's transfer `rank-local`. A positive `resident_layers` selects DLO

@@ -11,6 +11,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from vllm_omni.diffusion.data import DiffusionCacheConfig
 from vllm_omni.diffusion.models.minimax_h3 import minimax_h3_blocks as blocks
 from vllm_omni.diffusion.models.minimax_h3 import minimax_h3_transformer as h3
 from vllm_omni.diffusion.models.minimax_h3.adaln_cache import (
@@ -280,7 +281,7 @@ def test_image_dlo_cpu_adaln_requires_explicit_opt_in(
         assert all(p.device.type == "cpu" for p in parameters)
 
 
-@pytest.mark.parametrize("setting", ["hwr", "cache_disabled", "video", "tp4", "npu"])
+@pytest.mark.parametrize("setting", ["hwr", "cache_disabled", "zero_budget", "video", "tp4", "npu"])
 def test_image_dlo_cpu_adaln_rejects_unqualified_compositions(
     image_dlo_adaln_config,
     monkeypatch,
@@ -291,6 +292,8 @@ def test_image_dlo_cpu_adaln_rejects_unqualified_compositions(
         config.host_weight_runtime_mode = "preferred"
     elif setting == "cache_disabled":
         config.cache_config["minimax_h3_adaln_cache"] = False
+    elif setting == "zero_budget":
+        config.cache_config["minimax_h3_adaln_cache_mb"] = 0
     elif setting == "video":
         config.model_class_name = "MiniMaxH3Pipeline"
     elif setting == "npu":
@@ -497,7 +500,52 @@ def test_adaln_offload_can_be_disabled_without_disabling_cache(offload_model_con
         model = h3.MiniMaxH3DiTModel(offload_model_config)
     assert all(p.device.type == "meta" for p in model.parameters())
     assert not model.adaln_cache.offload_weights
-    assert model.adaln_cache.max_bytes > 0
+    assert model.adaln_cache.max_bytes == 256 * 1024**2
+
+
+@pytest.mark.parametrize("config_type", [dict, DiffusionCacheConfig.from_dict], ids=["mapping", "serving"])
+@pytest.mark.parametrize(
+    ("options", "expected_mb"),
+    [
+        ({}, 256),
+        ({"minimax_h3_adaln_cache_mb": 512}, 512),
+        ({"minimax_h3_adaln_cache_mb": 0}, 0),
+        ({"minimax_h3_adaln_cache": True}, 256),
+        ({"minimax_h3_adaln_cache": False}, 0),
+        ({"minimax_h3_adaln_cache": True, "minimax_h3_adaln_cache_mb": 512}, 512),
+        ({"minimax_h3_adaln_cache": False, "minimax_h3_adaln_cache_mb": 0}, 0),
+    ],
+)
+def test_adaln_cache_budget(offload_model_config, config_type, options, expected_mb):
+    offload_model_config.cache_config = config_type(options)
+    with torch.device("meta"):
+        model = h3.MiniMaxH3DiTModel(offload_model_config)
+    assert model.adaln_cache.max_bytes == expected_mb * 1024**2
+    assert model.adaln_cache.offload_weights is bool(expected_mb)
+
+
+@pytest.mark.parametrize("config_type", [dict, DiffusionCacheConfig.from_dict], ids=["mapping", "serving"])
+@pytest.mark.parametrize(("enabled", "budget_mb"), [(True, 0), (False, 512)])
+def test_conflicting_adaln_cache_settings(offload_model_config, config_type, enabled, budget_mb):
+    offload_model_config.cache_config = config_type(
+        {"minimax_h3_adaln_cache": enabled, "minimax_h3_adaln_cache_mb": budget_mb}
+    )
+    with pytest.raises(ValueError, match="minimax_h3_adaln_cache=.* conflicts with minimax_h3_adaln_cache_mb="):
+        h3.MiniMaxH3DiTModel(offload_model_config)
+
+
+@pytest.mark.parametrize("value", [None, 0, "false"])
+def test_invalid_legacy_adaln_cache_flag(offload_model_config, value):
+    offload_model_config.cache_config["minimax_h3_adaln_cache"] = value
+    with pytest.raises(ValueError, match="minimax_h3_adaln_cache must be a boolean"):
+        h3.MiniMaxH3DiTModel(offload_model_config)
+
+
+@pytest.mark.parametrize("value", [None, -1, True, 1.5, "256"])
+def test_invalid_adaln_cache_budget(offload_model_config, value):
+    offload_model_config.cache_config["minimax_h3_adaln_cache_mb"] = value
+    with pytest.raises(ValueError, match="minimax_h3_adaln_cache_mb"):
+        h3.MiniMaxH3DiTModel(offload_model_config)
 
 
 @pytest.mark.parametrize("explicit", [False, True], ids=["default", "explicit"])

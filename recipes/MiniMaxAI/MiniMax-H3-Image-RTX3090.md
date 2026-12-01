@@ -133,7 +133,7 @@ vllm serve "$MODEL_DIR" --omni \
   --num-gpus 2 --tensor-parallel-size 2 --usp 1 \
   --text-encoder-tp-size 2 \
   --diffusion-offload-config '{"mode":"layer","components":["dit","text_encoder"],"layer_options":{"dit":{"resident_layers":48}}}' \
-  --cache-config '{"minimax_h3_adaln_cache":true,"minimax_h3_adaln_offload":true}' \
+  --cache-config '{"minimax_h3_adaln_cache_mb":256,"minimax_h3_adaln_offload":true}' \
   --additional-config '{"min_generation_area":4194304,"minimax_h3_retain_resident_cores":true,"minimax_h3_reuse_refined_text":true}'
 ```
 

@@ -1391,8 +1391,14 @@ time embeddings reuse its output only while the projection weights and numerical
 settings remain unchanged. This does not approximate neighboring timesteps or
 change attention, precision, sampling, or the generated audio/video contract.
 
-Each DiT keeps at most 256 MiB of runtime projection outputs. If a long schedule
-exceeds that budget, it retains a reusable subset and computes other entries
+Each DiT keeps up to 256 MiB of runtime projection outputs by default. Set
+`--cache-config '{"minimax_h3_adaln_cache_mb": 512}'` to allow 512 MiB per DiT.
+The budget accepts nonnegative integers in MiB. A positive value enables caching
+and zero disables it. With the legacy `minimax_h3_adaln_cache` flag alone,
+`true` selects 256 MiB and `false` selects 0 MiB. If both options are set,
+the flag must agree with whether the budget is positive.
+
+If a long schedule exceeds the budget, the cache retains a reusable subset and computes other entries
 normally, avoiding cyclic eviction on repeated original-H3 requests. All original weights
 remain loaded so new schedules and adapters can compute normally. Adapter changes,
 weight reloads, and model device moves invalidate the cache; parameter versions
@@ -1411,7 +1417,7 @@ block weight prefetch.
 For an A/B comparison, disable only this reuse at server startup:
 
 ```bash
---cache-config '{"minimax_h3_adaln_cache": false}'
+--cache-config '{"minimax_h3_adaln_cache_mb": 0}'
 ```
 
 ### Default AdaLN weight offload

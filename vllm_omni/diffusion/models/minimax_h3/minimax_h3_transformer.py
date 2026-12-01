@@ -901,13 +901,25 @@ class MiniMaxH3DiTModel(nn.Module):
         arch = MiniMaxH3DiTArchConfig.from_mapping(config_mapping)
         self.arch = arch
         cache_config = getattr(od_config, "cache_config", {})
-        enabled = (
-            cache_config.get("minimax_h3_adaln_cache", True)
-            if isinstance(cache_config, Mapping)
-            else getattr(cache_config, "minimax_h3_adaln_cache", True)
-        )
-        if type(enabled) is not bool:
+
+        def get_cache_option(name: str, default: Any) -> Any:
+            if isinstance(cache_config, Mapping):
+                return cache_config.get(name, default)
+            return getattr(cache_config, name, default)
+
+        default_cache_mb = 0 if get_cache_option("minimax_h3_adaln_cache", True) is False else 256
+        adaln_cache_mb = get_cache_option("minimax_h3_adaln_cache_mb", default_cache_mb)
+        if type(adaln_cache_mb) is not int or adaln_cache_mb < 0:
+            raise ValueError("minimax_h3_adaln_cache_mb must be a non-negative integer")
+        adaln_cache_enabled = get_cache_option("minimax_h3_adaln_cache", adaln_cache_mb > 0)
+        if type(adaln_cache_enabled) is not bool:
             raise ValueError("minimax_h3_adaln_cache must be a boolean")
+        if adaln_cache_enabled != (adaln_cache_mb > 0):
+            raise ValueError(
+                f"minimax_h3_adaln_cache={adaln_cache_enabled} conflicts with "
+                f"minimax_h3_adaln_cache_mb={adaln_cache_mb}. "
+                "Set minimax_h3_adaln_cache_mb alone: 0 disables caching and a positive budget enables it."
+            )
         offload = resolve_offload(od_config)
         file_backed = (getattr(od_config, "additional_config", None) or {}).get("minimax_h3_file_backed_offload")
         conflicting_offload = (
@@ -919,7 +931,7 @@ class MiniMaxH3DiTModel(nn.Module):
         # Other pipelines/platforms keep resident weights unless opted in.
         # Use the worker's current device, not logical device zero.
         default_offload_adaln = (
-            enabled
+            adaln_cache_enabled
             and quant_config is None
             and not conflicting_offload
             and (
@@ -933,11 +945,7 @@ class MiniMaxH3DiTModel(nn.Module):
                 )
             )
         )
-        offload_adaln = (
-            cache_config.get("minimax_h3_adaln_offload", default_offload_adaln)
-            if isinstance(cache_config, Mapping)
-            else getattr(cache_config, "minimax_h3_adaln_offload", default_offload_adaln)
-        )
+        offload_adaln = get_cache_option("minimax_h3_adaln_offload", default_offload_adaln)
         if type(offload_adaln) is not bool:
             raise ValueError("minimax_h3_adaln_offload must be a boolean")
         if offload_adaln:
@@ -952,7 +960,7 @@ class MiniMaxH3DiTModel(nn.Module):
                 and getattr(od_config, "model_class_name", None) == "MiniMaxH3ImagePipeline"
                 and not self._diffusers_weights
                 and not arch.audio_enabled
-                and enabled
+                and adaln_cache_enabled
                 and offload.strategy is OffloadStrategy.DISTRIBUTED_LAYER_WISE
                 and offload.offloads(DIT_COMPONENT)
                 and not offload.any_allgather
@@ -970,9 +978,7 @@ class MiniMaxH3DiTModel(nn.Module):
                     "and host_weight_runtime_mode='disabled'"
                 )
             logger.info("MiniMax H3 AdaLN weights remain on CPU; projections stage on cache misses only")
-        self.adaln_cache = MiniMaxH3RuntimeAdalnCache(
-            max_bytes=256 * 1024**2 if enabled else 0, offload_weights=offload_adaln
-        )
+        self.adaln_cache = MiniMaxH3RuntimeAdalnCache(max_bytes=adaln_cache_mb * 1024**2, offload_weights=offload_adaln)
         self.od_config = od_config
         if reference_isolation_enabled(od_config) or getattr(od_config, "kv_offload_config", None) is not None:
             from vllm_omni.diffusion.models.minimax_h3.reference_kv_cache_dit import MiniMaxH3CachedAdapter
